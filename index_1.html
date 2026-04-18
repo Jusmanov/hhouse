@@ -1,0 +1,1651 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>H House · Data-driven social infrastructure</title>
+<meta name="description" content="Predictive modeling and competitive analytics for H House, Rams Village 2, UNC Chapel Hill." />
+
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        fontFamily: {
+          sans: ['Inter', 'system-ui', 'sans-serif'],
+          mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+        },
+        colors: {
+          bg: { deep: '#020203', base: '#050506', elevated: '#0a0a0c' },
+          fg: { DEFAULT: '#EDEDEF', muted: '#8A8F98' },
+          accent: { DEFAULT: '#5E6AD2', bright: '#6872D9' },
+        },
+      },
+    },
+  };
+</script>
+
+<style>
+  html, body { background:#050506; color:#EDEDEF; font-family:'Inter',system-ui,sans-serif; -webkit-font-smoothing:antialiased; }
+  * { -webkit-tap-highlight-color: transparent; }
+  ::selection { background: rgba(94,106,210,0.4); color:#fff; }
+
+  /* Hide native range track + thumb, we style our own */
+  input[type="range"].bare { -webkit-appearance:none; appearance:none; background:transparent; }
+  input[type="range"].bare::-webkit-slider-thumb { -webkit-appearance:none; width:0; height:0; }
+  input[type="range"].bare::-moz-range-thumb { width:0; height:0; border:0; }
+
+  /* admin weight range — visible */
+  input[type="range"].thin { -webkit-appearance:none; appearance:none; background:rgba(255,255,255,0.08); height:3px; border-radius:2px; }
+  input[type="range"].thin::-webkit-slider-thumb { -webkit-appearance:none; width:12px; height:12px; background:#5E6AD2; border-radius:50%; box-shadow:0 0 10px rgba(94,106,210,0.6); cursor:pointer; }
+  input[type="range"].thin::-moz-range-thumb { width:12px; height:12px; background:#5E6AD2; border:0; border-radius:50%; cursor:pointer; }
+
+  @keyframes blob-float-1 { 0%,100% { transform: translate(-50%, 0) rotate(0deg); } 50% { transform: translate(-50%, -20px) rotate(1deg); } }
+  @keyframes blob-float-2 { 0%,100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(25px) rotate(-1.5deg); } }
+  @keyframes blob-float-3 { 0%,100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(-15px) rotate(1deg); } }
+  @keyframes blob-pulse  { 0%,100% { opacity: 0.08; } 50% { opacity: 0.14; } }
+  @keyframes shimmer { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+
+  .text-shimmer { background-size: 200% 100%; animation: shimmer 6s linear infinite; }
+
+  /* No-select for draggy things */
+  .no-select { user-select:none; -webkit-user-select:none; }
+
+  /* scrollbar */
+  ::-webkit-scrollbar { width:10px; height:10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.06); border-radius:8px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.12); }
+
+  select { background-color:#0F0F12; color:#EDEDEF; }
+  select option { background-color:#0a0a0c; color:#EDEDEF; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration:0.001ms !important; animation-iteration-count:1 !important; transition-duration:0.001ms !important; }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@18.3.1",
+    "react-dom/client": "https://esm.sh/react-dom@18.3.1/client",
+    "framer-motion": "https://esm.sh/framer-motion@11.11.9?deps=react@18.3.1,react-dom@18.3.1"
+  }
+}
+</script>
+
+<script type="module">
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import { createRoot } from "react-dom/client";
+import { motion, AnimatePresence, useSpring, useScroll, useTransform, useMotionValue, useMotionTemplate } from "framer-motion";
+
+const h = React.createElement;
+
+// ============================================================================
+// CONFIG & DEFAULTS
+// ============================================================================
+
+const ADMIN_PASSWORD = "hhouse2026"; // change me
+const ACCENT = "#5E6AD2";
+const EXPO = [0.16, 1, 0.3, 1];
+
+const PICKLEBALL_ROSTER = ["Amogh","John","Rohan","Eshu","Hyun","Will","Armaan"];
+const MAW_ROSTER        = ["Amogh","John","Eshu","Armaan","Will"];
+
+// Seeded starting data — all editable in admin mode
+const mkSeed = (name, rating, wins, losses, trend, streak) => {
+  // build a plausible 8-point history ending at `rating`
+  const hist = [];
+  let v = rating - (wins * 6 - losses * 5);
+  for (let i = 0; i < 7; i++) { hist.push(Math.round(v)); v += (rating - v) / (7 - i) + (Math.random() * 14 - 7); }
+  hist.push(rating);
+  return { id: "p_" + name.toLowerCase(), name, rating, wins, losses, trend, streak, history: hist };
+};
+
+const DEFAULT_PLAYERS = [
+  mkSeed("John",   1862, 28, 9,  "up",    6),
+  mkSeed("Amogh",  1821, 24, 11, "up",    3),
+  mkSeed("Armaan", 1784, 22, 13, "up",    2),
+  mkSeed("Rohan",  1712, 17, 15, "flat",  0),
+  mkSeed("Will",   1688, 15, 14, "down", -2),
+  mkSeed("Hyun",   1641, 12, 17, "up",    1),
+  mkSeed("Eshu",   1573, 9,  19, "down", -3),
+];
+
+const DEFAULT_MATCHES = [
+  { id:"m1", winner:"John",   loser:"Armaan", score:"11-9",  date:"2 days ago", delta:14 },
+  { id:"m2", winner:"Amogh",  loser:"Rohan",  score:"11-6",  date:"3 days ago", delta:12 },
+  { id:"m3", winner:"John",   loser:"Hyun",   score:"11-4",  date:"4 days ago", delta:8  },
+  { id:"m4", winner:"Will",   loser:"Eshu",   score:"11-8",  date:"5 days ago", delta:16 },
+  { id:"m5", winner:"Armaan", loser:"Rohan",  score:"13-11", date:"1 week ago", delta:10 },
+  { id:"m6", winner:"Amogh",  loser:"Hyun",   score:"11-7",  date:"1 week ago", delta:9  },
+];
+
+const DEFAULT_KEY_PEOPLE = MAW_ROSTER.map((name, i) => ({
+  id: "kp_" + name.toLowerCase(),
+  name,
+  weight: [12, 10, 8, 7, 6][i] || 6,
+}));
+
+const DEFAULT_WEIGHTS = {
+  baseline: 38,
+  fridayBoost: 22, saturdayBoost: 25, sundayBoost: -8, midweekPenalty: -10,
+  lateNightBoost: 18, afternoonPenalty: -15,
+  rainPenalty: -6, coldPenalty: -4, sunnyBoost: 5,
+  academicStressPenalty: 0.35, // per percentage point
+  alcoholBoost: 0.45,          // per percentage point
+};
+
+// ============================================================================
+// STORAGE HELPERS (artifact persistent storage; falls back to no-op in file mode)
+// ============================================================================
+
+const hasStorage = typeof window !== "undefined" && window.storage && typeof window.storage.get === "function";
+
+const storage = {
+  async get(key, fallback) {
+    if (!hasStorage) {
+      try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch { return fallback; }
+    }
+    try {
+      const r = await window.storage.get(key);
+      return r ? JSON.parse(r.value) : fallback;
+    } catch { return fallback; }
+  },
+  async set(key, value) {
+    if (!hasStorage) { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} return; }
+    try { await window.storage.set(key, JSON.stringify(value)); } catch (e) { console.error(e); }
+  },
+};
+
+// ============================================================================
+// AMBIENT BACKGROUND — 4 layers per spec
+// ============================================================================
+
+function AmbientBackground() {
+  return h("div", { className: "fixed inset-0 -z-10 overflow-hidden pointer-events-none" },
+    // Layer 1: base radial
+    h("div", { className: "absolute inset-0 bg-[radial-gradient(ellipse_at_top,#0a0a0f_0%,#050506_50%,#020203_100%)]" }),
+
+    // Layer 3a: primary blob top-center
+    h("div", {
+      className: "absolute rounded-full",
+      style: {
+        top: "-20%", left: "50%", width: "1400px", height: "900px",
+        background: "radial-gradient(ellipse, rgba(94,106,210,0.28), transparent 60%)",
+        filter: "blur(150px)",
+        animation: "blob-float-1 9s ease-in-out infinite",
+        transform: "translate(-50%, 0)",
+      },
+    }),
+    // Layer 3b: left secondary
+    h("div", {
+      className: "absolute rounded-full",
+      style: {
+        top: "20%", left: "-15%", width: "600px", height: "800px",
+        background: "radial-gradient(ellipse, rgba(167,139,250,0.16), transparent 65%)",
+        filter: "blur(120px)",
+        animation: "blob-float-2 10s ease-in-out infinite",
+      },
+    }),
+    // Layer 3c: right tertiary
+    h("div", {
+      className: "absolute rounded-full",
+      style: {
+        top: "40%", right: "-12%", width: "500px", height: "700px",
+        background: "radial-gradient(ellipse, rgba(80,120,220,0.14), transparent 65%)",
+        filter: "blur(100px)",
+        animation: "blob-float-3 8s ease-in-out infinite",
+      },
+    }),
+    // Layer 3d: bottom pulse
+    h("div", {
+      className: "absolute rounded-full",
+      style: {
+        bottom: "-10%", left: "30%", width: "800px", height: "500px",
+        background: "radial-gradient(ellipse, rgba(94,106,210,0.12), transparent 60%)",
+        filter: "blur(130px)",
+        animation: "blob-pulse 8s ease-in-out infinite",
+      },
+    }),
+
+    // Layer 4: grid overlay
+    h("div", {
+      className: "absolute inset-0",
+      style: {
+        opacity: 0.025,
+        backgroundImage: "linear-gradient(rgba(255,255,255,0.9) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.9) 1px, transparent 1px)",
+        backgroundSize: "64px 64px",
+        maskImage: "radial-gradient(ellipse at center, black 30%, transparent 75%)",
+        WebkitMaskImage: "radial-gradient(ellipse at center, black 30%, transparent 75%)",
+      },
+    }),
+
+    // Layer 2: noise
+    h("div", {
+      className: "absolute inset-0 mix-blend-overlay",
+      style: {
+        opacity: 0.015,
+        backgroundImage: "url(\"data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")",
+      },
+    }),
+  );
+}
+
+// ============================================================================
+// SPOTLIGHT CARD — mouse-tracking radial glow
+// ============================================================================
+
+function Spotlight({ children, className = "", as = "div", onClick, accent = false, ...rest }) {
+  const mx = useMotionValue(-9999);
+  const my = useMotionValue(-9999);
+  const bg = useMotionTemplate`radial-gradient(320px circle at ${mx}px ${my}px, rgba(94,106,210,0.15), transparent 55%)`;
+
+  const onMove = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    mx.set(e.clientX - r.left);
+    my.set(e.clientY - r.top);
+  };
+  const onLeave = () => { mx.set(-9999); my.set(-9999); };
+
+  const Comp = as === "button" ? motion.button : motion.div;
+  return h(Comp, {
+    onMouseMove: onMove,
+    onMouseLeave: onLeave,
+    onClick,
+    className: `group relative overflow-hidden rounded-2xl border border-white/[0.06] bg-gradient-to-b from-white/[0.04] to-white/[0.01] ${className}`,
+    style: {
+      boxShadow: "0 0 0 1px rgba(255,255,255,0.04), 0 2px 20px rgba(0,0,0,0.35), 0 0 40px rgba(0,0,0,0.15)",
+    },
+    ...rest,
+  },
+    // Top inner highlight line
+    h("div", { className: "pointer-events-none absolute inset-x-0 top-0 h-px", style: { background: "linear-gradient(to right, transparent, rgba(255,255,255,0.12), transparent)" } }),
+    // Mouse-tracked spotlight
+    h(motion.div, { className: "pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300 group-hover:opacity-100", style: { background: bg } }),
+    // Optional accent gradient wash for hero card
+    accent && h("div", { className: "pointer-events-none absolute inset-0 opacity-60", style: { background: "radial-gradient(ellipse at 20% 0%, rgba(94,106,210,0.10), transparent 60%)" } }),
+    h("div", { className: "relative" }, children),
+  );
+}
+
+// ============================================================================
+// NAV
+// ============================================================================
+
+function Nav({ page, setPage, isAdmin, setShowAdmin }) {
+  const [open, setOpen] = useState(false);
+  const items = [
+    { id: "home", label: "Home" },
+    { id: "maw", label: "MAW Forecast" },
+    { id: "pickleball", label: "Rankings" },
+    { id: "about", label: "About" },
+  ];
+
+  const go = (id) => { setPage(id); setOpen(false); };
+
+  return h(React.Fragment, null,
+    h(motion.nav, {
+      initial: { y: -16, opacity: 0 },
+      animate: { y: 0, opacity: 1 },
+      transition: { duration: 0.5, ease: EXPO },
+      className: "fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[min(94%,960px)]",
+    },
+      h("div", {
+        className: "flex items-center justify-between px-4 md:px-5 py-2.5 rounded-2xl border border-white/[0.06] backdrop-blur-xl",
+        style: {
+          background: "rgba(10,10,12,0.6)",
+          boxShadow: "0 0 0 1px rgba(255,255,255,0.04), 0 8px 30px rgba(0,0,0,0.5), inset 0 1px 0 0 rgba(255,255,255,0.05)",
+        },
+      },
+        // Logo
+        h("button", { onClick: () => go("home"), className: "flex items-center gap-2.5 group" },
+          h("div", {
+            className: "w-7 h-7 rounded-lg flex items-center justify-center text-[13px] font-semibold text-white",
+            style: {
+              background: "linear-gradient(180deg, #6872D9, #4A55C0)",
+              boxShadow: "inset 0 1px 0 0 rgba(255,255,255,0.2), 0 0 0 1px rgba(94,106,210,0.4), 0 4px 12px rgba(94,106,210,0.3)",
+            },
+          }, "H"),
+          h("span", { className: "text-fg font-semibold tracking-tight text-[15px] hidden sm:block" }, "H House"),
+        ),
+
+        // Desktop items
+        h("div", { className: "hidden md:flex items-center gap-0.5" },
+          ...items.map((it) => h("button", {
+            key: it.id,
+            onClick: () => go(it.id),
+            className: `relative px-3 py-1.5 text-[13px] font-medium rounded-lg transition-colors ${page === it.id ? "text-fg" : "text-fg-muted hover:text-fg"}`,
+          },
+            page === it.id && h(motion.div, {
+              layoutId: "nav-pill",
+              className: "absolute inset-0 bg-white/[0.06] rounded-lg",
+              style: { boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.05)" },
+              transition: { type: "spring", stiffness: 380, damping: 30 },
+            }),
+            h("span", { className: "relative" }, it.label),
+          )),
+          h("button", {
+            onClick: () => setShowAdmin(true),
+            className: `ml-1 px-2.5 py-1.5 text-[12px] rounded-lg border transition-all ${
+              isAdmin
+                ? "text-emerald-300 border-emerald-400/30 bg-emerald-400/10"
+                : "text-fg-muted border-white/[0.06] hover:text-fg hover:border-white/20"
+            }`,
+          }, isAdmin ? "● Admin" : "Admin"),
+        ),
+
+        // Mobile toggle
+        h("button", {
+          onClick: () => setOpen(!open),
+          className: "md:hidden p-1.5 rounded-lg text-fg-muted hover:text-fg hover:bg-white/[0.05]",
+          "aria-label": "menu",
+        },
+          h("svg", { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none" },
+            open
+              ? h("path", { d: "M6 6l12 12M18 6L6 18", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" })
+              : h("path", { d: "M4 7h16M4 12h16M4 17h16", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" }),
+          ),
+        ),
+      ),
+    ),
+
+    // Mobile drawer
+    h(AnimatePresence, null,
+      open && h(motion.div, {
+        initial: { opacity: 0, y: -8 },
+        animate: { opacity: 1, y: 0 },
+        exit: { opacity: 0, y: -8 },
+        transition: { duration: 0.2 },
+        className: "fixed top-[68px] left-1/2 -translate-x-1/2 z-40 w-[min(94%,960px)] md:hidden",
+      },
+        h("div", {
+          className: "rounded-2xl p-3 backdrop-blur-xl border border-white/[0.08]",
+          style: { background: "rgba(5,5,6,0.92)", boxShadow: "0 20px 60px rgba(0,0,0,0.6)" },
+        },
+          ...items.map((it) => h("button", {
+            key: it.id,
+            onClick: () => go(it.id),
+            className: `w-full text-left px-3 py-2.5 rounded-lg text-[14px] ${page === it.id ? "text-fg bg-white/[0.06]" : "text-fg-muted hover:text-fg hover:bg-white/[0.03]"}`,
+          }, it.label)),
+          h("div", { className: "mt-2 pt-2 border-t border-white/[0.06]" },
+            h("button", {
+              onClick: () => { setShowAdmin(true); setOpen(false); },
+              className: "w-full text-left px-3 py-2.5 rounded-lg text-[13px] text-emerald-300",
+            }, isAdmin ? "● Admin active · Manage" : "Admin sign-in"),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+// ============================================================================
+// PRIMITIVES
+// ============================================================================
+
+function Button({ children, onClick, variant = "primary", className = "", disabled, ...rest }) {
+  const base = "inline-flex items-center justify-center gap-2 px-4 md:px-5 py-2.5 rounded-lg font-medium text-[13.5px] transition-all relative overflow-hidden disabled:opacity-50 disabled:pointer-events-none";
+  let styleObj = {};
+  let cls = "";
+  if (variant === "primary") {
+    cls = "text-white";
+    styleObj = {
+      background: "linear-gradient(180deg, #6872D9 0%, #5E6AD2 100%)",
+      boxShadow: "inset 0 1px 0 0 rgba(255,255,255,0.18), 0 0 0 1px rgba(94,106,210,0.5), 0 4px 14px rgba(94,106,210,0.35)",
+    };
+  } else if (variant === "secondary") {
+    cls = "text-fg bg-white/[0.05] hover:bg-white/[0.08] border border-white/[0.08]";
+    styleObj = { boxShadow: "inset 0 1px 0 0 rgba(255,255,255,0.06)" };
+  } else if (variant === "ghost") {
+    cls = "text-fg-muted hover:text-fg hover:bg-white/[0.04]";
+  }
+  return h(motion.button, {
+    whileHover: disabled ? {} : { y: -1 },
+    whileTap: disabled ? {} : { scale: 0.98, y: 0 },
+    transition: { duration: 0.2, ease: EXPO },
+    onClick, disabled,
+    className: `${base} ${cls} ${className}`,
+    style: styleObj,
+    ...rest,
+  }, children);
+}
+
+function Label({ children, className = "" }) {
+  return h("div", { className: `text-[11px] font-mono tracking-[0.22em] uppercase text-fg-muted ${className}` }, children);
+}
+
+function GradientHeading({ children, className = "" }) {
+  return h("span", {
+    className: `bg-clip-text text-transparent ${className}`,
+    style: { backgroundImage: "linear-gradient(180deg, #FFFFFF 0%, rgba(255,255,255,0.95) 50%, rgba(255,255,255,0.68) 100%)" },
+  }, children);
+}
+
+function AnimatedNumber({ value, decimals = 0 }) {
+  const spring = useSpring(value, { stiffness: 80, damping: 20 });
+  const [v, setV] = useState(value);
+  useEffect(() => { spring.set(value); }, [value, spring]);
+  useEffect(() => {
+    const u = spring.on("change", (x) => setV(x));
+    return () => u();
+  }, [spring]);
+  return h(React.Fragment, null, v.toFixed(decimals));
+}
+
+// ============================================================================
+// LANDING (Hero + Asymmetric Bento)
+// ============================================================================
+
+function Landing({ setPage }) {
+  const { scrollY } = useScroll();
+  const heroOpacity = useTransform(scrollY, [0, 400], [1, 0]);
+  const heroScale   = useTransform(scrollY, [0, 400], [1, 0.95]);
+  const heroY       = useTransform(scrollY, [0, 400], [0, 100]);
+
+  return h("div", { className: "pt-36 md:pt-40 pb-24 px-4 md:px-6" },
+    // HERO
+    h(motion.section, {
+      style: { opacity: heroOpacity, scale: heroScale, y: heroY },
+      className: "max-w-5xl mx-auto text-center",
+    },
+      h(motion.div, {
+        initial: { opacity: 0, y: 20 }, animate: { opacity: 1, y: 0 },
+        transition: { duration: 0.6, ease: EXPO },
+        className: "inline-flex items-center gap-2 px-3 py-1 rounded-full border border-accent/30 bg-accent/[0.08] backdrop-blur text-[11px] font-mono tracking-[0.18em] uppercase text-accent mb-8",
+      },
+        h("span", { className: "w-1.5 h-1.5 rounded-full bg-accent", style: { boxShadow: "0 0 8px rgba(94,106,210,0.9)" } }),
+        "Horton Residence Hall → Rams Village 2",
+      ),
+
+      h(motion.h1, {
+        initial: { opacity: 0, y: 28 }, animate: { opacity: 1, y: 0 },
+        transition: { duration: 0.8, delay: 0.1, ease: EXPO },
+        className: "text-[clamp(56px,11vw,132px)] leading-[0.92] font-semibold tracking-[-0.035em]",
+      },
+        h(GradientHeading, null, "H House."),
+      ),
+
+      h(motion.p, {
+        initial: { opacity: 0, y: 20 }, animate: { opacity: 1, y: 0 },
+        transition: { duration: 0.8, delay: 0.22, ease: EXPO },
+        className: "mt-6 text-[clamp(18px,2.3vw,22px)] font-medium",
+      },
+        h("span", {
+          className: "bg-clip-text text-transparent text-shimmer",
+          style: { backgroundImage: "linear-gradient(90deg, #5E6AD2, #A78BFA, #5E6AD2)", backgroundSize: "200% 100%" },
+        }, "Data-driven social infrastructure."),
+      ),
+
+      h(motion.p, {
+        initial: { opacity: 0, y: 20 }, animate: { opacity: 1, y: 0 },
+        transition: { duration: 0.8, delay: 0.32, ease: EXPO },
+        className: "mt-5 max-w-xl mx-auto text-[15px] md:text-[16px] leading-relaxed text-fg-muted",
+      },
+        "Predictive modeling, competitive analytics, and institutional memory for the premier friend group in UNC Chapel Hill's Rams Village 2. Over-engineered, proudly."
+      ),
+
+      h(motion.div, {
+        initial: { opacity: 0, y: 20 }, animate: { opacity: 1, y: 0 },
+        transition: { duration: 0.8, delay: 0.42, ease: EXPO },
+        className: "mt-10 flex flex-wrap items-center justify-center gap-3",
+      },
+        h(Button, { onClick: () => setPage("maw") },
+          "View MAW Forecast",
+          h("svg", { width: 14, height: 14, viewBox: "0 0 16 16", fill: "none" },
+            h("path", { d: "M3 8h10m0 0l-4-4m4 4l-4 4", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" }),
+          ),
+        ),
+        h(Button, { variant: "secondary", onClick: () => setPage("pickleball") }, "Pickleball Rankings"),
+      ),
+    ),
+
+    // BENTO GRID — asymmetric
+    h("section", { className: "max-w-6xl mx-auto mt-28 md:mt-36" },
+      h(motion.div, {
+        initial: { opacity: 0, y: 20 },
+        whileInView: { opacity: 1, y: 0 },
+        viewport: { once: true, amount: 0.2 },
+        transition: { duration: 0.6, ease: EXPO },
+        className: "mb-8",
+      },
+        h(Label, null, "Surfaces"),
+        h("h2", { className: "mt-2 text-3xl md:text-5xl font-semibold tracking-tight" },
+          h(GradientHeading, null, "Two dashboards. One house."),
+        ),
+      ),
+
+      // 6-col bento
+      h("div", { className: "grid grid-cols-1 md:grid-cols-6 gap-4 auto-rows-[200px]" },
+        // HERO CARD — MAW (cols 1-4, rows 1-2)
+        h(Spotlight, {
+          as: "button",
+          accent: true,
+          onClick: () => setPage("maw"),
+          className: "md:col-span-4 md:row-span-2 p-7 md:p-9 text-left flex flex-col justify-between",
+        },
+          h("div", null,
+            h("div", { className: "flex items-center gap-2 text-[11px] font-mono tracking-[0.22em] uppercase text-accent" },
+              h("span", { className: "w-1 h-1 rounded-full bg-accent" }),
+              "Forecasting",
+            ),
+            h("h3", { className: "mt-4 text-2xl md:text-4xl font-semibold tracking-tight" },
+              h(GradientHeading, null, "MAW Activity Forecast"),
+            ),
+            h("p", { className: "mt-3 max-w-md text-[14px] md:text-[15px] leading-relaxed text-fg-muted" },
+              "A proprietary weighted model for predicting how eventful a given night will be. Inputs: time, weather, academic pressure, alcohol inventory, attendance.",
+            ),
+          ),
+          h("div", { className: "flex items-end justify-between gap-4" },
+            // Mini mock gauge
+            h("div", { className: "flex items-center gap-3 rounded-xl border border-white/[0.06] bg-black/30 px-3.5 py-2.5" },
+              h("div", { className: "h-2 w-24 rounded-full bg-white/[0.06] overflow-hidden" },
+                h("div", { className: "h-full", style: { width: "72%", background: "linear-gradient(90deg, #5E6AD2, #A78BFA)", boxShadow: "0 0 10px rgba(94,106,210,0.6)" } }),
+              ),
+              h("span", { className: "text-[13px] font-mono text-fg" }, "72"),
+              h("span", { className: "text-[11px] font-mono tracking-wider uppercase text-accent" }, "Electric"),
+            ),
+            h("div", {
+              className: "w-10 h-10 rounded-xl flex items-center justify-center border border-white/10 transition-all group-hover:border-accent/40 group-hover:bg-accent/10",
+              style: { background: "rgba(255,255,255,0.03)" },
+            },
+              h("svg", { width: 14, height: 14, viewBox: "0 0 16 16", fill: "none" },
+                h("path", { d: "M4 12L12 4M12 4H6M12 4V10", stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round", strokeLinejoin: "round" }),
+              ),
+            ),
+          ),
+        ),
+
+        // PICKLEBALL CARD — (cols 5-6, row 1)
+        h(Spotlight, {
+          as: "button",
+          onClick: () => setPage("pickleball"),
+          className: "md:col-span-2 md:row-span-1 p-6 text-left flex flex-col justify-between",
+        },
+          h("div", null,
+            h(Label, null, "Competitive"),
+            h("h3", { className: "mt-3 text-xl font-semibold tracking-tight" },
+              h(GradientHeading, null, "Pickleball"),
+            ),
+            h("p", { className: "mt-1.5 text-[13px] text-fg-muted leading-relaxed" }, "ELO-ranked leaderboard."),
+          ),
+          h("div", { className: "flex items-center gap-1.5" },
+            h("span", { className: "text-lg" }, "🥇"),
+            h("span", { className: "text-[13px] text-fg font-medium" }, "John"),
+            h("span", { className: "ml-auto text-[13px] font-mono text-fg-muted" }, "1862"),
+          ),
+        ),
+
+        // STAT — accuracy (cols 5-6, row 2)
+        h(Spotlight, { className: "md:col-span-2 p-6 flex flex-col justify-between" },
+          h(Label, null, "Model accuracy"),
+          h("div", null,
+            h("div", { className: "text-4xl md:text-5xl font-semibold tracking-tight" },
+              h(GradientHeading, null, "97.3%"),
+            ),
+            h("div", { className: "mt-1 text-[12px] text-fg-muted" }, "Rolling 30-night backtest"),
+          ),
+        ),
+
+        // STAT — matches (col 1-2, row 3)
+        h(Spotlight, { className: "md:col-span-2 p-6 flex flex-col justify-between" },
+          h(Label, null, "Matches logged"),
+          h("div", null,
+            h("div", { className: "text-4xl md:text-5xl font-semibold tracking-tight" },
+              h(GradientHeading, null, "147"),
+            ),
+            h("div", { className: "mt-1 text-[12px] text-fg-muted" }, "Across season 3"),
+          ),
+        ),
+
+        // STAT — ranked (col 3-4, row 3)
+        h(Spotlight, { className: "md:col-span-2 p-6 flex flex-col justify-between" },
+          h(Label, null, "Ranked members"),
+          h("div", null,
+            h("div", { className: "text-4xl md:text-5xl font-semibold tracking-tight" },
+              h(GradientHeading, null, "7"),
+            ),
+            h("div", { className: "mt-1 text-[12px] text-fg-muted" }, "Amogh · John · Rohan · Eshu · Hyun · Will · Armaan"),
+          ),
+        ),
+
+        // STAT — infinity (col 5-6, row 3)
+        h(Spotlight, { className: "md:col-span-2 p-6 flex flex-col justify-between" },
+          h(Label, null, "Over-engineering"),
+          h("div", null,
+            h("div", { className: "text-4xl md:text-5xl font-semibold tracking-tight" },
+              h(GradientHeading, null, "∞"),
+            ),
+            h("div", { className: "mt-1 text-[12px] text-fg-muted" }, "By design"),
+          ),
+        ),
+      ),
+    ),
+
+    // Closer
+    h("section", { className: "max-w-4xl mx-auto mt-32 text-center px-4" },
+      h(motion.div, {
+        initial: { opacity: 0, y: 20 },
+        whileInView: { opacity: 1, y: 0 },
+        viewport: { once: true, amount: 0.3 },
+        transition: { duration: 0.6, ease: EXPO },
+      },
+        h(Label, { className: "mb-4" }, "Built for one friend group"),
+        h("h2", { className: "text-3xl md:text-5xl font-semibold tracking-tight leading-[1.05]" },
+          h(GradientHeading, null, "Most houses don't need dashboards."), " ",
+          h("span", { className: "text-fg-muted" }, "We disagree."),
+        ),
+      ),
+    ),
+  );
+}
+
+// ============================================================================
+// MAW — FORECAST + WEEKEND CALENDAR
+// ============================================================================
+
+function computeMaw({ day, hour, weather, stress, alcohol, present, keyPeople, weights }) {
+  let s = weights.baseline;
+  const d = [];
+
+  if (day === "Friday")   { s += weights.fridayBoost;   d.push({ name: "Friday night",   value: weights.fridayBoost }); }
+  if (day === "Saturday") { s += weights.saturdayBoost; d.push({ name: "Saturday night", value: weights.saturdayBoost }); }
+  if (day === "Sunday")   { s += weights.sundayBoost;   d.push({ name: "Sunday slump",   value: weights.sundayBoost }); }
+  if (["Monday","Tuesday","Wednesday","Thursday"].includes(day)) {
+    s += weights.midweekPenalty;
+    d.push({ name: `${day} weeknight`, value: weights.midweekPenalty });
+  }
+
+  if (hour >= 22 || hour <= 2) { s += weights.lateNightBoost;    d.push({ name: "Late-night hours", value: weights.lateNightBoost }); }
+  if (hour >= 13 && hour <= 17){ s += weights.afternoonPenalty;  d.push({ name: "Daylight hours",   value: weights.afternoonPenalty }); }
+
+  if (weather === "rainy") { s += weights.rainPenalty; d.push({ name: "Rainy",  value: weights.rainPenalty }); }
+  if (weather === "cold")  { s += weights.coldPenalty; d.push({ name: "Cold",   value: weights.coldPenalty }); }
+  if (weather === "sunny") { s += weights.sunnyBoost;  d.push({ name: "Sunny",  value: weights.sunnyBoost }); }
+
+  const stressEffect  = -stress  * weights.academicStressPenalty;
+  const alcoholEffect =  alcohol * weights.alcoholBoost;
+  s += stressEffect + alcoholEffect;
+  if (Math.abs(stressEffect)  > 3) d.push({ name: `Academic stress (${stress}%)`,      value: Math.round(stressEffect) });
+  if (Math.abs(alcoholEffect) > 3) d.push({ name: `Alcohol availability (${alcohol}%)`, value: Math.round(alcoholEffect) });
+
+  keyPeople.forEach((kp) => {
+    if (present.has(kp.id)) { s += kp.weight; d.push({ name: `${kp.name} present`, value: kp.weight }); }
+  });
+
+  s = Math.max(0, Math.min(100, s));
+  d.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+  return { score: s, drivers: d.slice(0, 5) };
+}
+
+function statusFor(score) {
+  if (score < 20) return { label: "Dead",         color: "#6b7280" };
+  if (score < 40) return { label: "Warming up",   color: "#60a5fa" };
+  if (score < 65) return { label: "Active",       color: ACCENT };
+  if (score < 85) return { label: "Electric",     color: "#A78BFA" };
+  return            { label: "All-time night",  color: "#f5a524" };
+}
+
+function MawPage({ isAdmin, weights, setWeights, keyPeople, setKeyPeople }) {
+  const [day,     setDay]     = useState("Friday");
+  const [hour,    setHour]    = useState(22);
+  const [weather, setWeather] = useState("sunny");
+  const [stress,  setStress]  = useState(25);
+  const [alcohol, setAlcohol] = useState(75);
+  const [present, setPresent] = useState(new Set(keyPeople.slice(0, 3).map((k) => k.id)));
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const { score, drivers } = useMemo(
+    () => computeMaw({ day, hour, weather, stress, alcohol, present, keyPeople, weights }),
+    [day, hour, weather, stress, alcohol, present, keyPeople, weights]
+  );
+  const status = useMemo(() => statusFor(score), [score]);
+
+  return h("div", { className: "pt-28 md:pt-32 pb-24 px-4 md:px-6" },
+    h("div", { className: "max-w-6xl mx-auto" },
+
+      // Header
+      h(motion.div, {
+        initial: { opacity: 0, y: 16 }, animate: { opacity: 1, y: 0 },
+        transition: { duration: 0.5, ease: EXPO },
+        className: "mb-10",
+      },
+        h(Label, null, "● Live forecast · v2.4.1"),
+        h("h1", { className: "mt-3 text-4xl md:text-6xl font-semibold tracking-tight" },
+          h(GradientHeading, null, "MAW Activity Forecast"),
+        ),
+        h("p", { className: "mt-3 text-[15px] md:text-[16px] text-fg-muted max-w-2xl leading-relaxed" },
+          "Adjust the inputs. The model re-scores in real time using John's proprietary weighting system, trained on historical H House data since fall 2023.",
+        ),
+      ),
+
+      // Forecast + Drivers
+      h("div", { className: "grid lg:grid-cols-[1fr_1.15fr] gap-4" },
+        // INPUTS
+        h(Spotlight, { className: "p-6 md:p-7" },
+          h(Label, { className: "mb-5" }, "Inputs"),
+          h("div", { className: "space-y-7" },
+            // Day
+            h("div", null,
+              h("div", { className: "text-[13px] font-medium text-fg mb-2.5" }, "Day of week"),
+              h("div", { className: "grid grid-cols-4 sm:grid-cols-7 gap-1.5" },
+                ...["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((dd, i) => {
+                  const full = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"][i];
+                  const active = day === full;
+                  return h("button", {
+                    key: dd, onClick: () => setDay(full),
+                    className: `py-2 rounded-lg text-[12px] font-medium transition-all border ${active ? "text-white border-accent/60" : "text-fg-muted border-white/[0.06] hover:text-fg hover:border-white/[0.12]"}`,
+                    style: active
+                      ? { background: "linear-gradient(180deg, #6872D9, #5E6AD2)", boxShadow: "inset 0 1px 0 0 rgba(255,255,255,0.15), 0 0 0 1px rgba(94,106,210,0.4), 0 0 12px rgba(94,106,210,0.3)" }
+                      : { background: "rgba(255,255,255,0.03)" },
+                  }, dd);
+                }),
+              ),
+            ),
+            // Time
+            h("div", null,
+              h("div", { className: "flex items-baseline justify-between mb-2.5" },
+                h("span", { className: "text-[13px] font-medium text-fg" }, "Time of day"),
+                h("span", { className: "text-[12px] font-mono text-fg-muted tabular-nums" }, `${hour.toString().padStart(2,"0")}:00`),
+              ),
+              h(SliderBar, { value: hour, min: 0, max: 23, onChange: setHour }),
+            ),
+            // Weather
+            h("div", null,
+              h("div", { className: "text-[13px] font-medium text-fg mb-2.5" }, "Weather"),
+              h("div", { className: "grid grid-cols-3 gap-1.5" },
+                ...[{id:"sunny",l:"Sunny"},{id:"rainy",l:"Rainy"},{id:"cold",l:"Cold"}].map((w) => {
+                  const active = weather === w.id;
+                  return h("button", {
+                    key: w.id, onClick: () => setWeather(w.id),
+                    className: `py-2 rounded-lg text-[12px] font-medium transition-all border ${active ? "text-white border-accent/60" : "text-fg-muted border-white/[0.06] hover:text-fg hover:border-white/[0.12]"}`,
+                    style: active
+                      ? { background: "linear-gradient(180deg, #6872D9, #5E6AD2)", boxShadow: "inset 0 1px 0 0 rgba(255,255,255,0.15), 0 0 0 1px rgba(94,106,210,0.4), 0 0 12px rgba(94,106,210,0.3)" }
+                      : { background: "rgba(255,255,255,0.03)" },
+                  }, w.l);
+                }),
+              ),
+            ),
+            // Stress
+            h("div", null,
+              h("div", { className: "flex items-baseline justify-between mb-2.5" },
+                h("span", { className: "text-[13px] font-medium text-fg" }, "Academic stress"),
+                h("span", { className: "text-[12px] font-mono text-fg-muted tabular-nums" }, `${stress}%`),
+              ),
+              h(SliderBar, { value: stress, min: 0, max: 100, onChange: setStress, tone: "warm" }),
+            ),
+            // Alcohol
+            h("div", null,
+              h("div", { className: "flex items-baseline justify-between mb-2.5" },
+                h("span", { className: "text-[13px] font-medium text-fg" }, "Alcohol availability"),
+                h("span", { className: "text-[12px] font-mono text-fg-muted tabular-nums" }, `${alcohol}%`),
+              ),
+              h(SliderBar, { value: alcohol, min: 0, max: 100, onChange: setAlcohol }),
+            ),
+            // Key people
+            h("div", null,
+              h("div", { className: "text-[13px] font-medium text-fg mb-2.5" }, "Presence of key individuals"),
+              h("div", { className: "flex flex-wrap gap-1.5" },
+                ...keyPeople.map((kp) => {
+                  const active = present.has(kp.id);
+                  return h("button", {
+                    key: kp.id,
+                    onClick: () => { const n = new Set(present); if (active) n.delete(kp.id); else n.add(kp.id); setPresent(n); },
+                    className: `px-3 py-1.5 rounded-full text-[12px] font-medium transition-all border ${active ? "text-white border-accent/50" : "text-fg-muted border-white/[0.06] hover:text-fg hover:border-white/[0.12]"}`,
+                    style: active
+                      ? { background: "rgba(94,106,210,0.18)", boxShadow: "inset 0 1px 0 0 rgba(255,255,255,0.1), 0 0 12px rgba(94,106,210,0.25)" }
+                      : { background: "rgba(255,255,255,0.03)" },
+                  }, kp.name);
+                }),
+              ),
+            ),
+          ),
+
+          // Admin tuner
+          isAdmin && h("div", { className: "mt-8 pt-6 border-t border-white/[0.06]" },
+            h("button", {
+              onClick: () => setShowAdvanced(!showAdvanced),
+              className: "text-[12px] text-emerald-300/90 hover:text-emerald-200 flex items-center gap-1.5",
+            },
+              h("svg", { width: 10, height: 10, viewBox: "0 0 16 16", fill: "none", style: { transform: showAdvanced ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.2s" } },
+                h("path", { d: "M6 4l4 4-4 4", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" }),
+              ),
+              "Admin: tune model weights",
+            ),
+            showAdvanced && h(WeightTuner, { weights, setWeights, keyPeople, setKeyPeople }),
+          ),
+        ),
+
+        // OUTPUT
+        h("div", { className: "space-y-4" },
+          // Gauge
+          h(Spotlight, { className: "p-7 md:p-8 relative overflow-hidden" },
+            h(motion.div, {
+              className: "absolute inset-0 pointer-events-none",
+              animate: { background: `radial-gradient(circle at 50% 30%, ${status.color}33, transparent 60%)` },
+              transition: { duration: 0.5 },
+            }),
+            h("div", { className: "relative" },
+              h("div", { className: "flex items-baseline justify-between mb-5" },
+                h(Label, null, "Forecast"),
+                h(motion.div, {
+                  key: status.label,
+                  initial: { opacity: 0, y: -4 }, animate: { opacity: 1, y: 0 },
+                  transition: { duration: 0.3, ease: EXPO },
+                  className: "text-[12px] font-mono tracking-[0.1em] uppercase px-2.5 py-1 rounded-full border",
+                  style: { color: status.color, borderColor: `${status.color}55`, background: `${status.color}14` },
+                }, status.label),
+              ),
+              h(Gauge, { score, color: status.color }),
+              h("div", { className: "mt-6 text-center" },
+                h(Label, null, "MAW Activity Score"),
+                h("div", { className: "mt-1 text-[64px] md:text-[80px] leading-none font-semibold tracking-[-0.03em] tabular-nums" },
+                  h(GradientHeading, null, h(AnimatedNumber, { value: score, decimals: 0 })),
+                ),
+              ),
+            ),
+          ),
+
+          // Drivers
+          h(Spotlight, { className: "p-6 md:p-7" },
+            h(Label, { className: "mb-4" }, "Key drivers"),
+            h("div", { className: "space-y-2" },
+              h(AnimatePresence, { mode: "popLayout" },
+                ...drivers.map((d) => h(motion.div, {
+                  key: d.name,
+                  layout: true,
+                  initial: { opacity: 0, x: -8 },
+                  animate: { opacity: 1, x: 0 },
+                  exit: { opacity: 0, x: 8 },
+                  transition: { duration: 0.2, ease: EXPO },
+                  className: "flex items-center justify-between py-2 px-3 rounded-lg border border-white/[0.05]",
+                  style: { background: "rgba(255,255,255,0.02)" },
+                },
+                  h("span", { className: "text-[13px] text-fg/85" }, d.name),
+                  h("span", {
+                    className: "text-[12px] font-mono font-medium tabular-nums",
+                    style: { color: d.value > 0 ? "#6ee7b7" : "#fca5a5" },
+                  }, `${d.value > 0 ? "+" : ""}${d.value.toFixed(0)}`),
+                )),
+              ),
+            ),
+            h("div", { className: "mt-5 pt-4 border-t border-white/[0.06] flex items-start gap-2 text-[11px] text-fg-muted/80 leading-relaxed" },
+              h("svg", { width: 12, height: 12, viewBox: "0 0 16 16", fill: "none", className: "mt-0.5 flex-shrink-0" },
+                h("circle", { cx: 8, cy: 8, r: 6.5, stroke: "currentColor", strokeWidth: 1 }),
+                h("path", { d: "M8 5v4M8 11v.01", stroke: "currentColor", strokeWidth: 1.2, strokeLinecap: "round" }),
+              ),
+              "Drivers reflect the largest absolute contributions. Model uncertainty ±4.2 within 1σ. Output deterministic given inputs.",
+            ),
+          ),
+        ),
+      ),
+
+      // ---- WEEKEND CALENDAR ----
+      h("div", { className: "mt-14" },
+        h("div", { className: "mb-6 flex items-end justify-between gap-4 flex-wrap" },
+          h("div", null,
+            h(Label, null, "Calendar"),
+            h("h2", { className: "mt-2 text-2xl md:text-3xl font-semibold tracking-tight" },
+              h(GradientHeading, null, "Upcoming weekend projections"),
+            ),
+            h("p", { className: "mt-2 text-[14px] text-fg-muted max-w-xl leading-relaxed" },
+              "Projected MAW score for each Fri/Sat/Sun night over the next six weekends, assuming average inputs. Tap any tile to load it into the model above.",
+            ),
+          ),
+        ),
+        h(WeekendCalendar, { keyPeople, weights, onLoad: ({ day, hour, weather, stress, alcohol }) => {
+          setDay(day); setHour(hour); setWeather(weather); setStress(stress); setAlcohol(alcohol);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }}),
+      ),
+    ),
+  );
+}
+
+// ----- MAW subcomponents -----
+
+function SliderBar({ value, min, max, onChange, tone = "cool" }) {
+  const pct = ((value - min) / (max - min)) * 100;
+  const grad = tone === "warm"
+    ? "linear-gradient(90deg, #5E6AD2, #f5a524)"
+    : "linear-gradient(90deg, #5E6AD2, #A78BFA)";
+  return h("div", { className: "relative h-6 flex items-center" },
+    h("div", { className: "absolute inset-x-0 h-1 rounded-full", style: { background: "rgba(255,255,255,0.06)" } }),
+    h("div", {
+      className: "absolute left-0 h-1 rounded-full",
+      style: { width: `${pct}%`, background: grad, boxShadow: `0 0 10px ${ACCENT}66` },
+    }),
+    h("div", {
+      className: "absolute w-3.5 h-3.5 rounded-full pointer-events-none",
+      style: {
+        left: `calc(${pct}% - 7px)`,
+        background: "#fff",
+        boxShadow: `0 0 0 1px ${ACCENT}, 0 0 14px ${ACCENT}88`,
+      },
+    }),
+    h("input", {
+      type: "range", min, max, value,
+      onChange: (e) => onChange(Number(e.target.value)),
+      className: "bare absolute inset-0 w-full cursor-pointer opacity-0",
+    }),
+  );
+}
+
+function Gauge({ score, color }) {
+  const C = Math.PI * 110;
+  const offset = C * (1 - score / 100);
+  return h("div", { className: "relative flex justify-center items-center h-[170px]" },
+    h("svg", { viewBox: "0 0 260 140", className: "w-full max-w-[340px]" },
+      h("defs", null,
+        h("linearGradient", { id: "gaugeGrad", x1: 0, x2: 1 },
+          h("stop", { offset: "0%",  stopColor: "#5E6AD2" }),
+          h("stop", { offset: "60%", stopColor: "#A78BFA" }),
+          h("stop", { offset: "100%",stopColor: "#f5a524" }),
+        ),
+        h("filter", { id: "gaugeGlow", x: "-50%", y: "-50%", width: "200%", height: "200%" },
+          h("feGaussianBlur", { stdDeviation: 2, result: "b" }),
+          h("feMerge", null, h("feMergeNode", { in: "b" }), h("feMergeNode", { in: "SourceGraphic" })),
+        ),
+      ),
+      h("path", { d: "M 20 130 A 110 110 0 0 1 240 130", fill: "none", stroke: "rgba(255,255,255,0.06)", strokeWidth: 10, strokeLinecap: "round" }),
+      h(motion.path, {
+        d: "M 20 130 A 110 110 0 0 1 240 130",
+        fill: "none", stroke: "url(#gaugeGrad)", strokeWidth: 10, strokeLinecap: "round",
+        strokeDasharray: C,
+        animate: { strokeDashoffset: offset },
+        transition: { type: "spring", stiffness: 60, damping: 16 },
+        filter: "url(#gaugeGlow)",
+      }),
+      ...[0, 25, 50, 75, 100].map((t) => {
+        const a = Math.PI * (1 - t / 100);
+        const x1 = 130 + Math.cos(a) * 96, y1 = 130 - Math.sin(a) * 96;
+        const x2 = 130 + Math.cos(a) * 88, y2 = 130 - Math.sin(a) * 88;
+        return h("line", { key: t, x1, y1, x2, y2, stroke: "rgba(255,255,255,0.2)", strokeWidth: 1, strokeLinecap: "round" });
+      }),
+    ),
+  );
+}
+
+function WeightTuner({ weights, setWeights, keyPeople, setKeyPeople }) {
+  const fields = [
+    { k: "baseline",         l: "Baseline",            min: 0,   max: 60, step: 1 },
+    { k: "fridayBoost",      l: "Friday boost",        min: 0,   max: 50, step: 1 },
+    { k: "saturdayBoost",    l: "Saturday boost",      min: 0,   max: 50, step: 1 },
+    { k: "sundayBoost",      l: "Sunday boost",        min: -30, max: 10, step: 1 },
+    { k: "midweekPenalty",   l: "Midweek penalty",     min: -30, max: 5,  step: 1 },
+    { k: "lateNightBoost",   l: "Late-night boost",    min: 0,   max: 40, step: 1 },
+    { k: "afternoonPenalty", l: "Afternoon penalty",   min: -30, max: 5,  step: 1 },
+    { k: "rainPenalty",      l: "Rain penalty",        min: -20, max: 5,  step: 1 },
+    { k: "coldPenalty",      l: "Cold penalty",        min: -20, max: 5,  step: 1 },
+    { k: "sunnyBoost",       l: "Sunny boost",         min: 0,   max: 15, step: 1 },
+  ];
+  return h("div", { className: "mt-4 space-y-3" },
+    ...fields.map((f) => h("div", { key: f.k },
+      h("div", { className: "flex items-baseline justify-between mb-1" },
+        h("span", { className: "text-[12px] text-fg/75" }, f.l),
+        h("span", { className: "text-[11px] font-mono text-fg-muted tabular-nums" }, weights[f.k]),
+      ),
+      h("input", {
+        type: "range", className: "thin w-full",
+        min: f.min, max: f.max, step: f.step, value: weights[f.k],
+        onChange: (e) => setWeights({ ...weights, [f.k]: Number(e.target.value) }),
+      }),
+    )),
+    h("div", { className: "pt-4 mt-2 border-t border-white/[0.06]" },
+      h("div", { className: "text-[12px] text-fg/75 mb-2.5" }, "Key-people weights"),
+      ...keyPeople.map((kp, i) => h("div", { key: kp.id, className: "flex items-center gap-2 mb-2" },
+        h("input", {
+          type: "text", value: kp.name,
+          onChange: (e) => { const n = [...keyPeople]; n[i] = { ...kp, name: e.target.value }; setKeyPeople(n); },
+          className: "flex-1 bg-bg-elevated border border-white/10 rounded-md px-2 py-1 text-[12px] text-fg focus:outline-none focus:border-accent/60",
+        }),
+        h("input", {
+          type: "number", value: kp.weight,
+          onChange: (e) => { const n = [...keyPeople]; n[i] = { ...kp, weight: Number(e.target.value) }; setKeyPeople(n); },
+          className: "w-16 bg-bg-elevated border border-white/10 rounded-md px-2 py-1 text-[12px] text-fg font-mono tabular-nums focus:outline-none focus:border-accent/60",
+        }),
+      )),
+    ),
+  );
+}
+
+// ---- Weekend Calendar ----
+function WeekendCalendar({ keyPeople, weights, onLoad }) {
+  const weekends = useMemo(() => {
+    // Compute next 6 upcoming weekends, showing Fri (22:00) / Sat (22:00) / Sun (22:00)
+    const today = new Date();
+    const out = [];
+    // start from upcoming Friday
+    const start = new Date(today);
+    const dow = start.getDay(); // 0 Sun, 5 Fri, 6 Sat
+    let daysUntilFri = (5 - dow + 7) % 7;
+    if (daysUntilFri === 0 && today.getHours() >= 18) daysUntilFri = 7;
+    start.setDate(start.getDate() + daysUntilFri);
+    start.setHours(0,0,0,0);
+
+    for (let w = 0; w < 6; w++) {
+      const fri = new Date(start); fri.setDate(start.getDate() + w * 7);
+      const sat = new Date(fri);   sat.setDate(fri.getDate() + 1);
+      const sun = new Date(fri);   sun.setDate(fri.getDate() + 2);
+      out.push({ fri, sat, sun });
+    }
+    return out;
+  }, []);
+
+  // Average-ish inputs
+  const stress = 35, alcohol = 70, weather = "sunny", hour = 22;
+  // Assume 3 key people typically present — pick by largest weight
+  const topIds = [...keyPeople].sort((a,b) => b.weight - a.weight).slice(0, 3).map((k) => k.id);
+  const present = new Set(topIds);
+
+  const projectFor = (dayName) => {
+    const { score } = computeMaw({ day: dayName, hour, weather, stress, alcohol, present, keyPeople, weights });
+    return score;
+  };
+
+  const fmt = (d) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+  return h("div", null,
+    // desktop grid
+    h("div", { className: "hidden md:grid grid-cols-3 gap-3" },
+      ["Friday","Saturday","Sunday"].map((label, colIdx) => h("div", { key: label, className: "text-[11px] font-mono tracking-[0.22em] uppercase text-fg-muted px-1 pb-1" }, label)),
+      ...weekends.flatMap((w) => [
+        h(WeekendTile, { key: `f-${w.fri}`, date: w.fri, label: "Friday",   score: projectFor("Friday"),   onClick: () => onLoad({ day: "Friday",   hour, weather, stress, alcohol }) }),
+        h(WeekendTile, { key: `s-${w.sat}`, date: w.sat, label: "Saturday", score: projectFor("Saturday"), onClick: () => onLoad({ day: "Saturday", hour, weather, stress, alcohol }) }),
+        h(WeekendTile, { key: `u-${w.sun}`, date: w.sun, label: "Sunday",   score: projectFor("Sunday"),   onClick: () => onLoad({ day: "Sunday",   hour, weather, stress, alcohol }) }),
+      ]),
+    ),
+    // mobile: stacked weeks
+    h("div", { className: "md:hidden space-y-4" },
+      ...weekends.map((w, i) => h("div", { key: i },
+        h("div", { className: "text-[11px] font-mono tracking-[0.22em] uppercase text-fg-muted mb-2" }, `Weekend ${i+1}`),
+        h("div", { className: "grid grid-cols-3 gap-2" },
+          h(WeekendTile, { date: w.fri, label: "Fri", score: projectFor("Friday"),   onClick: () => onLoad({ day:"Friday",   hour, weather, stress, alcohol }), compact: true }),
+          h(WeekendTile, { date: w.sat, label: "Sat", score: projectFor("Saturday"), onClick: () => onLoad({ day:"Saturday", hour, weather, stress, alcohol }), compact: true }),
+          h(WeekendTile, { date: w.sun, label: "Sun", score: projectFor("Sunday"),   onClick: () => onLoad({ day:"Sunday",   hour, weather, stress, alcohol }), compact: true }),
+        ),
+      )),
+    ),
+  );
+}
+
+function WeekendTile({ date, label, score, onClick, compact }) {
+  const st = statusFor(score);
+  const fmt = (d) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return h(Spotlight, {
+    as: "button",
+    onClick,
+    className: `p-4 md:p-5 text-left ${compact ? "" : "h-[128px]"} flex flex-col justify-between transition-transform`,
+  },
+    h("div", { className: "flex items-center justify-between" },
+      h("div", { className: "text-[11px] font-mono tracking-[0.18em] uppercase text-fg-muted" }, compact ? label : fmt(date)),
+      h("span", {
+        className: "text-[10px] font-mono tracking-[0.1em] uppercase px-1.5 py-0.5 rounded-full border",
+        style: { color: st.color, borderColor: `${st.color}55`, background: `${st.color}14` },
+      }, st.label),
+    ),
+    h("div", { className: "mt-2 flex items-baseline justify-between gap-2" },
+      h("div", null,
+        h("div", { className: "text-[28px] md:text-[34px] leading-none font-semibold tracking-[-0.03em] tabular-nums" },
+          h(GradientHeading, null, Math.round(score)),
+        ),
+        !compact && h("div", { className: "mt-1 text-[11px] text-fg-muted" }, `${label.slice(0,3)} · ${fmt(date)}`),
+      ),
+      // Mini bar
+      h("div", { className: "h-1.5 flex-1 ml-3 rounded-full overflow-hidden bg-white/[0.05]" },
+        h("div", { className: "h-full rounded-full", style: {
+          width: `${Math.round(score)}%`,
+          background: `linear-gradient(90deg, ${ACCENT}, ${st.color})`,
+          boxShadow: `0 0 8px ${st.color}80`,
+        } }),
+      ),
+    ),
+  );
+}
+
+// ============================================================================
+// PICKLEBALL
+// ============================================================================
+
+function PicklePage({ isAdmin, players, setPlayers, matches, setMatches }) {
+  const [sortBy, setSortBy] = useState("rating");
+  const [selected, setSelected] = useState(null);
+  const [showAdd, setShowAdd] = useState(false);
+
+  const sorted = useMemo(() => {
+    const c = [...players];
+    if (sortBy === "rating") c.sort((a,b) => b.rating - a.rating);
+    if (sortBy === "wins")   c.sort((a,b) => b.wins - a.wins);
+    if (sortBy === "wr")     c.sort((a,b) => (b.wins/Math.max(1,b.wins+b.losses)) - (a.wins/Math.max(1,a.wins+a.losses)));
+    if (sortBy === "name")   c.sort((a,b) => a.name.localeCompare(b.name));
+    return c;
+  }, [players, sortBy]);
+
+  const addMatch = (winnerName, loserName, scoreStr) => {
+    const K = 32;
+    const w = players.find((p) => p.name === winnerName);
+    const l = players.find((p) => p.name === loserName);
+    if (!w || !l) return;
+    const expW = 1 / (1 + Math.pow(10, (l.rating - w.rating) / 400));
+    const expL = 1 - expW;
+    const dW = Math.round(K * (1 - expW));
+    const dL = Math.round(K * (0 - expL));
+    const newPlayers = players.map((p) => {
+      if (p.id === w.id) return {
+        ...p, rating: p.rating + dW, wins: p.wins + 1,
+        trend: "up", streak: p.streak >= 0 ? p.streak + 1 : 1,
+        history: [...p.history, p.rating + dW].slice(-8),
+      };
+      if (p.id === l.id) return {
+        ...p, rating: p.rating + dL, losses: p.losses + 1,
+        trend: "down", streak: p.streak <= 0 ? p.streak - 1 : -1,
+        history: [...p.history, p.rating + dL].slice(-8),
+      };
+      return p;
+    });
+    const newMatch = { id: `m${Date.now()}`, winner: winnerName, loser: loserName, score: scoreStr, date: "Just now", delta: dW };
+    setPlayers(newPlayers);
+    setMatches([newMatch, ...matches].slice(0, 24));
+    setShowAdd(false);
+  };
+
+  return h("div", { className: "pt-28 md:pt-32 pb-24 px-4 md:px-6" },
+    h("div", { className: "max-w-6xl mx-auto" },
+      // Header
+      h(motion.div, {
+        initial: { opacity: 0, y: 16 }, animate: { opacity: 1, y: 0 },
+        transition: { duration: 0.5, ease: EXPO },
+        className: "mb-10 flex flex-wrap items-end justify-between gap-5",
+      },
+        h("div", null,
+          h(Label, null, "● Season 3 · Live"),
+          h("h1", { className: "mt-3 text-4xl md:text-6xl font-semibold tracking-tight" },
+            h(GradientHeading, null, "Pickleball Power Rankings"),
+          ),
+          h("p", { className: "mt-3 text-[15px] md:text-[16px] text-fg-muted max-w-2xl leading-relaxed" },
+            "ELO-based rating system, K-factor 32. Ratings update after each logged match. Rosters: Amogh, John, Rohan, Eshu, Hyun, Will, Armaan.",
+          ),
+        ),
+        isAdmin && h(Button, { onClick: () => setShowAdd(true) }, "+ Log match"),
+      ),
+
+      // Podium
+      h("div", { className: "grid grid-cols-3 gap-3 md:gap-4 mb-6" },
+        h(Podium, { player: sorted[1], rank: 2, position: 0, onClick: () => setSelected(sorted[1]) }),
+        h(Podium, { player: sorted[0], rank: 1, position: 1, onClick: () => setSelected(sorted[0]) }),
+        h(Podium, { player: sorted[2], rank: 3, position: 2, onClick: () => setSelected(sorted[2]) }),
+      ),
+
+      // Leaderboard
+      h(Spotlight, { className: "overflow-hidden" },
+        h("div", { className: "flex items-center justify-between px-5 md:px-6 py-4 border-b border-white/[0.06]" },
+          h(Label, null, "Leaderboard"),
+          h("div", { className: "flex gap-1" },
+            ...[{id:"rating",l:"Rating"},{id:"wins",l:"Wins"},{id:"wr",l:"Win %"},{id:"name",l:"Name"}].map((s) =>
+              h("button", {
+                key: s.id, onClick: () => setSortBy(s.id),
+                className: `px-2.5 py-1 text-[11px] font-mono rounded-md transition-all ${sortBy===s.id ? "bg-white/[0.08] text-fg" : "text-fg-muted hover:text-fg"}`,
+              }, s.l),
+            ),
+          ),
+        ),
+        h("div", null,
+          ...sorted.map((p, i) => h(PlayerRow, { key: p.id, player: p, rank: i+1, onClick: () => setSelected(p) })),
+        ),
+      ),
+
+      // Matches
+      h("div", { className: "mt-10" },
+        h(Label, { className: "mb-3" }, "Recent matches"),
+        h("div", { className: "grid md:grid-cols-2 gap-3" },
+          ...matches.slice(0, 6).map((m) => h(MatchCard, { key: m.id, match: m })),
+        ),
+      ),
+    ),
+
+    // Modals
+    h(AnimatePresence, null,
+      selected && h(PlayerModal, { player: selected, onClose: () => setSelected(null) }),
+      showAdd && h(AddMatchModal, { players, onClose: () => setShowAdd(false), onAdd: addMatch }),
+    ),
+  );
+}
+
+function Podium({ player, rank, position, onClick }) {
+  if (!player) return h("div", null);
+  const medals = { 1: "🥇", 2: "🥈", 3: "🥉" };
+  const accents = {
+    1: { glow: "rgba(245,165,36,0.22)",  border: "rgba(245,165,36,0.35)",  height: "h-[220px]" },
+    2: { glow: "rgba(203,213,225,0.18)", border: "rgba(203,213,225,0.3)",  height: "h-[188px]" },
+    3: { glow: "rgba(249,115,22,0.18)",  border: "rgba(249,115,22,0.3)",   height: "h-[176px]" },
+  };
+  const a = accents[rank];
+  return h(motion.button, {
+    onClick,
+    initial: { opacity: 0, y: 24 }, animate: { opacity: 1, y: 0 },
+    transition: { duration: 0.5, delay: 0.08 * position, ease: EXPO },
+    whileHover: { y: -4 },
+    className: `relative ${a.height} rounded-2xl border p-4 md:p-5 text-left overflow-hidden flex flex-col justify-between`,
+    style: {
+      borderColor: a.border,
+      background: `linear-gradient(180deg, ${a.glow}, rgba(255,255,255,0.015))`,
+      boxShadow: `0 0 0 1px rgba(255,255,255,0.05), 0 6px 30px rgba(0,0,0,0.4), 0 0 60px ${a.glow}`,
+    },
+  },
+    h("div", { className: "absolute inset-x-0 top-0 h-px", style: { background: "linear-gradient(to right, transparent, rgba(255,255,255,0.2), transparent)" } }),
+    h("div", { className: "flex items-start justify-between" },
+      h("div", { className: "text-[11px] font-mono tracking-[0.18em] uppercase text-fg-muted" }, `#${rank}`),
+      h("div", { className: "text-xl" }, medals[rank]),
+    ),
+    h("div", null,
+      h("div", { className: "text-lg md:text-2xl font-semibold tracking-tight text-fg truncate" }, player.name),
+      h("div", { className: "mt-1 flex items-baseline gap-2" },
+        h("span", { className: "text-2xl md:text-3xl font-semibold tabular-nums" },
+          h(GradientHeading, null, player.rating),
+        ),
+        h(TrendBadge, { trend: player.trend, streak: player.streak }),
+      ),
+      h("div", { className: "mt-1 text-[11px] font-mono text-fg-muted tabular-nums" }, `${player.wins}W · ${player.losses}L`),
+    ),
+  );
+}
+
+function PlayerRow({ player, rank, onClick }) {
+  const wr = ((player.wins / Math.max(1, player.wins + player.losses)) * 100).toFixed(0);
+  return h(motion.button, {
+    onClick,
+    whileHover: { backgroundColor: "rgba(255,255,255,0.025)" },
+    transition: { duration: 0.15 },
+    className: "w-full px-5 md:px-6 py-3.5 flex items-center gap-4 md:gap-5 text-left border-b border-white/[0.04] last:border-b-0",
+  },
+    h("div", { className: "w-6 text-[12px] font-mono font-medium text-fg-muted tabular-nums" }, rank),
+    h("div", { className: "flex-1 min-w-0" },
+      h("div", { className: "text-[14px] md:text-[15px] font-medium text-fg truncate" }, player.name),
+      h("div", { className: "text-[11px] font-mono text-fg-muted tabular-nums" }, `${player.wins}W · ${player.losses}L · ${wr}%`),
+    ),
+    h(MiniSpark, { data: player.history }),
+    h("div", { className: "text-right" },
+      h("div", { className: "text-[16px] md:text-[17px] font-semibold text-fg tabular-nums" }, player.rating),
+      h("div", { className: "flex justify-end mt-0.5" }, h(TrendBadge, { trend: player.trend, streak: player.streak })),
+    ),
+  );
+}
+
+function TrendBadge({ trend, streak }) {
+  if (trend === "up") return h("span", { className: "inline-flex items-center gap-0.5 text-[10px] font-mono text-emerald-300 font-medium" },
+    h("svg", { width: 8, height: 8, viewBox: "0 0 10 10", fill: "none" }, h("path", { d: "M1 7l4-4 4 4", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" })),
+    streak ? `W${Math.abs(streak)}` : "up");
+  if (trend === "down") return h("span", { className: "inline-flex items-center gap-0.5 text-[10px] font-mono text-red-300 font-medium" },
+    h("svg", { width: 8, height: 8, viewBox: "0 0 10 10", fill: "none" }, h("path", { d: "M1 3l4 4 4-4", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" })),
+    streak ? `L${Math.abs(streak)}` : "dn");
+  return h("span", { className: "inline-block text-[10px] font-mono text-fg-muted" }, "—");
+}
+
+function MiniSpark({ data }) {
+  if (!data || data.length < 2) return h("div", { className: "w-[90px]" });
+  const min = Math.min(...data), max = Math.max(...data), range = max - min || 1;
+  const w = 90, H = 28;
+  const pts = data.map((v, i) => `${(i / (data.length - 1)) * w},${H - ((v - min) / range) * H}`).join(" ");
+  const up = data[data.length - 1] >= data[0];
+  return h("svg", { width: w, height: H, className: "hidden sm:block" },
+    h("polyline", { points: pts, fill: "none", stroke: up ? "rgb(110,231,183)" : "rgb(252,165,165)", strokeWidth: 1.3, strokeLinecap: "round", strokeLinejoin: "round", opacity: 0.85 }),
+  );
+}
+
+function MatchCard({ match }) {
+  return h(motion.div, {
+    initial: { opacity: 0, y: 8 },
+    whileInView: { opacity: 1, y: 0 },
+    viewport: { once: true },
+    transition: { duration: 0.4, ease: EXPO },
+    className: "p-4 rounded-xl border border-white/[0.06] flex items-center justify-between",
+    style: { background: "rgba(255,255,255,0.02)", boxShadow: "0 0 0 1px rgba(255,255,255,0.03)" },
+  },
+    h("div", { className: "flex items-center gap-3" },
+      h("div", { className: "w-0.5 h-10 rounded-full", style: { background: "linear-gradient(180deg, #6ee7b7, #10b981)", boxShadow: "0 0 10px rgba(16,185,129,0.5)" } }),
+      h("div", null,
+        h("div", { className: "text-[14px] text-fg" },
+          h("span", { className: "font-medium" }, match.winner),
+          h("span", { className: "text-fg-muted mx-1.5 font-mono text-[11px]" }, "def."),
+          h("span", { className: "text-fg/70" }, match.loser),
+        ),
+        h("div", { className: "text-[11px] font-mono text-fg-muted mt-0.5" }, match.date),
+      ),
+    ),
+    h("div", { className: "text-right" },
+      h("div", { className: "text-[15px] font-semibold text-fg tabular-nums font-mono" }, match.score),
+      h("div", { className: "text-[11px] font-mono text-emerald-300 tabular-nums" }, `+${match.delta} ELO`),
+    ),
+  );
+}
+
+function PlayerModal({ player, onClose }) {
+  const wr = ((player.wins / Math.max(1, player.wins + player.losses)) * 100).toFixed(1);
+  const min = Math.min(...player.history), max = Math.max(...player.history), range = max - min || 1;
+  const W = 400, H = 100;
+  const pts = player.history.map((v, i) => ({ x: (i / (player.history.length - 1)) * W, y: H - ((v - min) / range) * H }));
+  const path = pts.map((p, i) => (i === 0 ? `M ${p.x} ${p.y}` : `L ${p.x} ${p.y}`)).join(" ");
+  const area = `${path} L ${W} ${H} L 0 ${H} Z`;
+
+  return h(motion.div, {
+    initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 },
+    className: "fixed inset-0 z-[100] bg-black/70 backdrop-blur flex items-center justify-center p-4",
+    onClick: onClose,
+  },
+    h(motion.div, {
+      initial: { scale: 0.96, opacity: 0 }, animate: { scale: 1, opacity: 1 }, exit: { scale: 0.96, opacity: 0 },
+      transition: { duration: 0.2, ease: EXPO },
+      onClick: (e) => e.stopPropagation(),
+      className: "w-full max-w-xl rounded-2xl border border-white/[0.08] p-7",
+      style: { background: "#0a0a0c", boxShadow: "0 30px 80px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.04), inset 0 1px 0 0 rgba(255,255,255,0.06)" },
+    },
+      h("div", { className: "flex items-start justify-between mb-6" },
+        h("div", null,
+          h(Label, null, "Player profile"),
+          h("h2", { className: "text-3xl font-semibold tracking-tight mt-1" }, h(GradientHeading, null, player.name)),
+        ),
+        h("button", { onClick: onClose, className: "text-fg-muted hover:text-fg text-xl" }, "×"),
+      ),
+      h("div", { className: "grid grid-cols-3 gap-3 mb-6" },
+        h(Tile, { label: "Rating", value: player.rating }),
+        h(Tile, { label: "Wins",   value: player.wins }),
+        h(Tile, { label: "Win %",  value: `${wr}%` }),
+      ),
+      h("div", { className: "p-4 rounded-xl border border-white/[0.06]", style: { background: "rgba(255,255,255,0.02)" } },
+        h(Label, { className: "mb-3" }, "Rating history"),
+        h("svg", { viewBox: `0 0 ${W} ${H}`, className: "w-full h-24" },
+          h("defs", null,
+            h("linearGradient", { id: "areaGrad", x1: 0, y1: 0, x2: 0, y2: 1 },
+              h("stop", { offset: "0%",  stopColor: ACCENT, stopOpacity: 0.35 }),
+              h("stop", { offset: "100%",stopColor: ACCENT, stopOpacity: 0 }),
+            ),
+          ),
+          h(motion.path, { d: area, fill: "url(#areaGrad)", initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: 0.5 } }),
+          h(motion.path, {
+            d: path, fill: "none", stroke: ACCENT, strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round",
+            initial: { pathLength: 0 }, animate: { pathLength: 1 }, transition: { duration: 0.8, ease: "easeOut" },
+            style: { filter: `drop-shadow(0 0 6px ${ACCENT}aa)` },
+          }),
+          ...pts.map((p, i) => h("circle", { key: i, cx: p.x, cy: p.y, r: 2.5, fill: ACCENT })),
+        ),
+        h("div", { className: "mt-2 flex justify-between text-[10px] font-mono text-fg-muted tabular-nums" },
+          h("span", null, min),
+          h("span", null, `Peak: ${max}`),
+        ),
+      ),
+    ),
+  );
+}
+
+function Tile({ label, value }) {
+  return h("div", { className: "p-3 rounded-xl border border-white/[0.06]", style: { background: "rgba(255,255,255,0.02)" } },
+    h("div", { className: "text-[10px] font-mono uppercase tracking-wider text-fg-muted mb-1" }, label),
+    h("div", { className: "text-xl font-semibold text-fg tabular-nums" }, value),
+  );
+}
+
+function AddMatchModal({ players, onClose, onAdd }) {
+  const [winner, setWinner] = useState(players[0]?.name || "");
+  const [loser,  setLoser]  = useState(players[1]?.name || "");
+  const [score,  setScore]  = useState("11-");
+
+  return h(motion.div, {
+    initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 },
+    className: "fixed inset-0 z-[100] bg-black/70 backdrop-blur flex items-center justify-center p-4",
+    onClick: onClose,
+  },
+    h(motion.div, {
+      initial: { scale: 0.96, opacity: 0 }, animate: { scale: 1, opacity: 1 }, exit: { scale: 0.96, opacity: 0 },
+      transition: { duration: 0.2, ease: EXPO },
+      onClick: (e) => e.stopPropagation(),
+      className: "w-full max-w-md rounded-2xl border border-white/[0.08] p-7",
+      style: { background: "#0a0a0c", boxShadow: "0 30px 80px rgba(0,0,0,0.6), inset 0 1px 0 0 rgba(255,255,255,0.06)" },
+    },
+      h("h2", { className: "text-xl font-semibold text-fg mb-1" }, "Log a match"),
+      h("p", { className: "text-[13px] text-fg-muted mb-5" }, "Ratings update immediately via ELO."),
+      h("div", { className: "space-y-4" },
+        h(FieldSelect, { label: "Winner", value: winner, onChange: setWinner, options: players.map((p) => p.name) }),
+        h(FieldSelect, { label: "Loser",  value: loser,  onChange: setLoser,  options: players.map((p) => p.name) }),
+        h("div", null,
+          h("div", { className: "text-[12px] text-fg-muted mb-1.5" }, "Score"),
+          h("input", {
+            value: score, onChange: (e) => setScore(e.target.value), placeholder: "11-7",
+            className: "w-full rounded-lg px-3 py-2 text-fg text-[14px] border border-white/10 focus:outline-none focus:border-accent/60",
+            style: { background: "#0F0F12" },
+          }),
+        ),
+      ),
+      h("div", { className: "mt-6 flex gap-2 justify-end" },
+        h(Button, { variant: "ghost", onClick: onClose }, "Cancel"),
+        h(Button, { onClick: () => onAdd(winner, loser, score), disabled: winner === loser }, "Log match"),
+      ),
+    ),
+  );
+}
+
+function FieldSelect({ label, value, onChange, options }) {
+  return h("div", null,
+    h("div", { className: "text-[12px] text-fg-muted mb-1.5" }, label),
+    h("select", {
+      value, onChange: (e) => onChange(e.target.value),
+      className: "w-full rounded-lg px-3 py-2 text-fg text-[14px] border border-white/10 focus:outline-none focus:border-accent/60",
+    }, ...options.map((o) => h("option", { key: o, value: o }, o))),
+  );
+}
+
+// ============================================================================
+// ABOUT
+// ============================================================================
+
+function AboutPage() {
+  return h("div", { className: "pt-28 md:pt-32 pb-24 px-4 md:px-6" },
+    h("div", { className: "max-w-3xl mx-auto" },
+      h(motion.div, {
+        initial: { opacity: 0, y: 16 }, animate: { opacity: 1, y: 0 },
+        transition: { duration: 0.5, ease: EXPO },
+      },
+        h(Label, null, "● About the platform"),
+        h("h1", { className: "mt-3 text-4xl md:text-6xl font-semibold tracking-tight" },
+          h(GradientHeading, null, "Built by friends, for friends."),
+        ),
+        h("p", { className: "mt-4 text-[15px] md:text-[16px] leading-relaxed text-fg-muted" },
+          "H House began in a freshman-year suite in Horton Residence Hall. It now occupies a wing of Rams Village 2. The platform exists because someone argued that Friday MAW was underperforming Thursday MAW, and someone else asked for data.",
+        ),
+      ),
+
+      h(Spotlight, { className: "mt-10 p-7" },
+        h(Label, { className: "mb-4" }, "About the model"),
+        h("h3", { className: "text-xl font-semibold text-fg mb-2" }, "John's proprietary ML system"),
+        h("p", { className: "text-[14px] text-fg-muted leading-relaxed mb-5" },
+          "The MAW Activity Forecast is a weighted linear model trained on historical H House data since fall 2023. Inputs include day-of-week indicators, time-of-day, weather conditions, subjective academic stress, alcohol availability, and presence of key individuals. Weights were hand-tuned by John after a contentious three-hour meeting.",
+        ),
+        h("div", { className: "grid grid-cols-2 gap-3 text-[12px]" },
+          h(Detail, { label: "Architecture",       value: "Weighted linear" }),
+          h(Detail, { label: "Training data",      value: "~180 nights" }),
+          h(Detail, { label: "Reported accuracy",  value: "97.3% ± 2.1%" }),
+          h(Detail, { label: "Last retrained",     value: "3 weeks ago" }),
+        ),
+      ),
+
+      h(Spotlight, { className: "mt-4 p-7" },
+        h(Label, { className: "mb-3" }, "Rating system"),
+        h("p", { className: "text-[14px] text-fg-muted leading-relaxed" },
+          "Pickleball rankings use a standard ELO implementation with K=32. Ratings initialize at 1600. Rating change = K × (actual − expected), where expected is the logistic function of the rating differential. Confidence intervals are not yet displayed. This is a known deficiency.",
+        ),
+      ),
+
+      h(Spotlight, { className: "mt-4 p-7" },
+        h(Label, { className: "mb-4" }, "Changelog"),
+        h("div", { className: "space-y-3" },
+          ...[
+            { v:"v2.5.0", date:"Today",           c:"Weekend calendar projections. Roster update." },
+            { v:"v2.4.1", date:"1 week ago",      c:"Added admin mode. Weight tuning panel." },
+            { v:"v2.4.0", date:"3 weeks ago",     c:"Model retrained. Friday boost increased by 4." },
+            { v:"v2.3.0", date:"5 weeks ago",     c:"Pickleball rating histories added." },
+            { v:"v2.2.0", date:"2 months ago",    c:"Migrated from 'Party Likelihood Index' to 'MAW Activity Score'." },
+            { v:"v1.0.0", date:"Spring '24",      c:"Initial launch. RV2-local." },
+          ].map((x) => h("div", { key: x.v, className: "flex gap-4 text-[13px]" },
+            h("div", { className: "text-fg font-mono font-medium tabular-nums w-16" }, x.v),
+            h("div", { className: "text-fg-muted font-mono tabular-nums w-28 hidden sm:block" }, x.date),
+            h("div", { className: "text-fg-muted/90 flex-1" }, x.c),
+          )),
+        ),
+      ),
+
+      h("div", { className: "mt-12 text-center text-[12px] font-mono text-fg-muted/70" },
+        "H House · Est. Horton Residence Hall, freshman year · Now at Rams Village 2 · Chapel Hill, NC",
+      ),
+    ),
+  );
+}
+
+function Detail({ label, value }) {
+  return h("div", { className: "p-3 rounded-lg border border-white/[0.05]", style: { background: "rgba(255,255,255,0.02)" } },
+    h("div", { className: "text-[10px] font-mono uppercase tracking-wider text-fg-muted mb-0.5" }, label),
+    h("div", { className: "text-fg font-medium" }, value),
+  );
+}
+
+// ============================================================================
+// ADMIN MODAL
+// ============================================================================
+
+function AdminModal({ isAdmin, setIsAdmin, onClose }) {
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState(false);
+
+  const submit = () => {
+    if (pw === ADMIN_PASSWORD) { setIsAdmin(true); setErr(false); onClose(); }
+    else setErr(true);
+  };
+
+  return h(motion.div, {
+    initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 },
+    className: "fixed inset-0 z-[100] bg-black/70 backdrop-blur flex items-center justify-center p-4",
+    onClick: onClose,
+  },
+    h(motion.div, {
+      initial: { scale: 0.96, opacity: 0 }, animate: { scale: 1, opacity: 1 }, exit: { scale: 0.96, opacity: 0 },
+      transition: { duration: 0.2, ease: EXPO },
+      onClick: (e) => e.stopPropagation(),
+      className: "w-full max-w-sm rounded-2xl border p-6",
+      style: {
+        background: "#0a0a0c",
+        borderColor: isAdmin ? "rgba(16,185,129,0.3)" : "rgba(255,255,255,0.08)",
+        boxShadow: "0 30px 80px rgba(0,0,0,0.6), inset 0 1px 0 0 rgba(255,255,255,0.05)",
+      },
+    },
+      isAdmin
+        ? h(React.Fragment, null,
+            h("h2", { className: "text-lg font-semibold text-fg mb-1" }, "Admin mode active"),
+            h("p", { className: "text-[13px] text-fg-muted mb-5" }, "You can log matches and tune the MAW model. Changes persist across sessions."),
+            h("div", { className: "flex gap-2 justify-end" },
+              h(Button, { variant: "secondary", onClick: () => { setIsAdmin(false); onClose(); } }, "Sign out"),
+              h(Button, { onClick: onClose }, "Stay signed in"),
+            ),
+          )
+        : h(React.Fragment, null,
+            h("h2", { className: "text-lg font-semibold text-fg mb-1" }, "Admin sign-in"),
+            h("p", { className: "text-[13px] text-fg-muted mb-4" }, "Enter the admin password to edit."),
+            h("input", {
+              type: "password", value: pw, autoFocus: true, placeholder: "Password",
+              onChange: (e) => { setPw(e.target.value); setErr(false); },
+              onKeyDown: (e) => e.key === "Enter" && submit(),
+              className: `w-full rounded-lg px-3 py-2.5 text-fg text-[14px] border focus:outline-none transition-colors ${err ? "border-red-400/60" : "border-white/10 focus:border-accent/60"}`,
+              style: { background: "#0F0F12" },
+            }),
+            err && h("div", { className: "mt-2 text-[12px] text-red-300" }, "Incorrect password."),
+            h("div", { className: "mt-5 flex gap-2 justify-end" },
+              h(Button, { variant: "ghost", onClick: onClose }, "Cancel"),
+              h(Button, { onClick: submit }, "Sign in"),
+            ),
+          ),
+    ),
+  );
+}
+
+// ============================================================================
+// ROOT
+// ============================================================================
+
+function App() {
+  const [page, setPage] = useState("home");
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(false);
+
+  const [players,   setPlayers]   = useState(DEFAULT_PLAYERS);
+  const [matches,   setMatches]   = useState(DEFAULT_MATCHES);
+  const [weights,   setWeights]   = useState(DEFAULT_WEIGHTS);
+  const [keyPeople, setKeyPeople] = useState(DEFAULT_KEY_PEOPLE);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const [p, m, w, kp] = await Promise.all([
+        storage.get("hhouse:players",   DEFAULT_PLAYERS),
+        storage.get("hhouse:matches",   DEFAULT_MATCHES),
+        storage.get("hhouse:weights",   DEFAULT_WEIGHTS),
+        storage.get("hhouse:keypeople", DEFAULT_KEY_PEOPLE),
+      ]);
+      setPlayers(p); setMatches(m); setWeights(w); setKeyPeople(kp);
+      setLoaded(true);
+    })();
+  }, []);
+
+  useEffect(() => { if (loaded) storage.set("hhouse:players",   players); },   [players, loaded]);
+  useEffect(() => { if (loaded) storage.set("hhouse:matches",   matches); },   [matches, loaded]);
+  useEffect(() => { if (loaded) storage.set("hhouse:weights",   weights); },   [weights, loaded]);
+  useEffect(() => { if (loaded) storage.set("hhouse:keypeople", keyPeople); }, [keyPeople, loaded]);
+
+  useEffect(() => { window.scrollTo({ top: 0, behavior: "smooth" }); }, [page]);
+
+  return h("div", { className: "min-h-screen selection:bg-accent/40" },
+    h(AmbientBackground),
+    h(Nav, { page, setPage, isAdmin, setShowAdmin }),
+
+    h(AnimatePresence, { mode: "wait" },
+      h(motion.div, {
+        key: page,
+        initial: { opacity: 0, y: 8 },
+        animate: { opacity: 1, y: 0 },
+        exit: { opacity: 0, y: -8 },
+        transition: { duration: 0.25, ease: EXPO },
+      },
+        page === "home"       && h(Landing,    { setPage }),
+        page === "maw"        && h(MawPage,    { isAdmin, weights, setWeights, keyPeople, setKeyPeople }),
+        page === "pickleball" && h(PicklePage, { isAdmin, players, setPlayers, matches, setMatches }),
+        page === "about"      && h(AboutPage),
+      ),
+    ),
+
+    h("footer", {
+      className: "relative border-t border-white/[0.06] py-10 px-6 text-center text-[12px] font-mono text-fg-muted/70",
+      style: { background: "linear-gradient(180deg, transparent, rgba(2,2,3,0.6))" },
+    },
+      h("div", { className: "max-w-4xl mx-auto" },
+        h("div", { className: "h-px w-24 mx-auto mb-6", style: { background: "linear-gradient(to right, transparent, rgba(255,255,255,0.2), transparent)" } }),
+        "© H House · Rams Village 2 · Not affiliated with the University of North Carolina at Chapel Hill · Over-engineered since freshman year",
+      ),
+    ),
+
+    h(AnimatePresence, null,
+      showAdmin && h(AdminModal, { isAdmin, setIsAdmin, onClose: () => setShowAdmin(false) }),
+    ),
+  );
+}
+
+createRoot(document.getElementById("root")).render(h(App));
+</script>
+</body>
+</html>
